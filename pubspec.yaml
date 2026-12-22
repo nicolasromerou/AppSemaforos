@@ -27,6 +27,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/cruce-symbol.png
+    - assets/brand/plano-cruce.png
     - assets/config/supabase.json
     - assets/fonts/Manrope-OFL.txt
   fonts:

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -271,15 +271,13 @@ class _MonitorPageState extends State<MonitorPage> {
           LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 710;
-              final accesses = _AccessPanel(
-                state: current,
-                previous: state,
-                light: light,
-              );
+              final summary = state == null
+                  ? null
+                  : _Summary(state: state, light: light);
               final diagnostics = state == null
                   ? null
                   : _Diagnostics(state: state, stale: _stale, light: light);
-              final diagram = _MonitorMap(state: current, light: light);
+              final diagram = CrossingMap(state: state, confirmed: !_stale);
               return wide
                   ? Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -293,7 +291,7 @@ class _MonitorPageState extends State<MonitorPage> {
                           flex: 4,
                           child: Column(
                             children: [
-                              accesses,
+                              ?summary,
                               if (diagnostics != null) ...[
                                 const SizedBox(height: 16),
                                 diagnostics,
@@ -305,15 +303,11 @@ class _MonitorPageState extends State<MonitorPage> {
                     )
                   : Column(
                       children: [
-                        Stack(
-                          children: [
-                            SizedBox(height: 302, child: diagram),
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(9, 267, 9, 0),
-                              child: accesses,
-                            ),
-                          ],
-                        ),
+                        SizedBox(height: 300, child: diagram),
+                        if (summary != null) ...[
+                          const SizedBox(height: 14),
+                          summary,
+                        ],
                         if (diagnostics != null) ...[
                           const SizedBox(height: 16),
                           diagnostics,
@@ -323,9 +317,18 @@ class _MonitorPageState extends State<MonitorPage> {
             },
           ),
           if (widget.role.isStaff && !demo) ...[
+            if (state != null && _events.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _Phases(
+                events: _events,
+                until: state.reportedAt,
+                stale: _stale,
+                light: light,
+              ),
+            ],
             const SizedBox(height: 16),
             _Events(
-              events: _events,
+              events: _events.take(15).toList(),
               failed: _eventsFailed,
               retry: _loadEvents,
               light: light,
@@ -416,43 +419,78 @@ class _MonitorHeading extends StatelessWidget {
   }
 }
 
-class _MonitorMap extends StatelessWidget {
-  const _MonitorMap({required this.state, required this.light});
+// Mismo plano que el panel web (webControl: monitoreo/escena.tsx), con cada lectura junto
+// a su carril. Siempre es oscuro, también en modo claro, para que resalten las luces.
+class CrossingMap extends StatelessWidget {
+  const CrossingMap({super.key, required this.state, this.confirmed = true});
 
   final TrafficState? state;
-  final CrucePalette light;
+  final bool confirmed;
 
   @override
-  Widget build(BuildContext context) => Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(26),
-      border: Border.all(color: light.border),
-      gradient: RadialGradient(
-        center: const Alignment(-.35, -.45),
-        radius: 1.1,
-        colors: light == CrucePalette.night
-            ? const [Color(0xFF334D3F), Color(0xFF14241E)]
-            : const [Color(0xFFF1F6EB), Color(0xFFDCE8DC)],
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(16),
+    child: ColoredBox(
+      color: const Color(0xFF11201A),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          final road = _CrossingPainter.half * _CrossingPainter.scaleFor(size);
+          final readingWidth = size.width / 2 - road - 14;
+          final readingHeight = size.height / 2 - road - 14;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Opacity(
+                opacity: confirmed ? 1 : .45,
+                child: CustomPaint(
+                  foregroundPainter: _CrossingPainter(state),
+                  // Exportada desde webControl/src/recursos/plano.svg.
+                  child: Image.asset(
+                    'assets/brand/plano-cruce.png',
+                    fit: BoxFit.cover,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+              ),
+              if (state case final state?)
+                for (final access in Access.values)
+                  Align(
+                    alignment: switch (access) {
+                      Access.north => Alignment.topRight,
+                      Access.east => Alignment.bottomRight,
+                      Access.south => Alignment.bottomLeft,
+                      Access.west => Alignment.topLeft,
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: SizedBox(
+                        width: readingWidth,
+                        height: readingHeight,
+                        // Norte y Sur se pegan a la calle vertical; Oriente y
+                        // Poniente, a la horizontal y al borde.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: switch (access) {
+                            Access.north => Alignment.topLeft,
+                            Access.east => Alignment.topRight,
+                            Access.south => Alignment.bottomRight,
+                            Access.west => Alignment.bottomLeft,
+                          },
+                          child: _Reading(
+                            access: access,
+                            signal: state.signal(access),
+                            count: state.counts[access.index],
+                            confirmed: confirmed,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+            ],
+          );
+        },
       ),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(15, 12, 15, 0),
-          child: Text(
-            'Plano del cruce',
-            style: type(12, FontWeight.w800, color: light.foreground),
-          ),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(6, 3, 6, 41),
-            child: _RoadPlan(state: state, light: light),
-          ),
-        ),
-      ],
     ),
   );
 }
@@ -461,430 +499,209 @@ class CrossingPreview extends StatelessWidget {
   const CrossingPreview({super.key});
 
   @override
-  Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: 1.55,
-    child: _MonitorMap(state: null, light: CrucePalette.of(context)),
-  );
+  Widget build(BuildContext context) =>
+      const AspectRatio(aspectRatio: 1.55, child: CrossingMap(state: null));
 }
 
-class _RoadPlan extends StatelessWidget {
-  const _RoadPlan({required this.state, required this.light});
-
-  final TrafficState? state;
-  final CrucePalette light;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Plano esquemático del cruce',
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        RepaintBoundary(
-          child: CustomPaint(painter: _CrossingPainter(state, light)),
-        ),
-        for (final access in Access.values)
-          Align(
-            alignment: switch (access) {
-              Access.north => const Alignment(0, -.94),
-              Access.east => const Alignment(.96, 0),
-              Access.south => const Alignment(0, .94),
-              Access.west => const Alignment(-.96, 0),
-            },
-            child: _CompassLabel(access),
-          ),
-      ],
-    ),
-  );
-}
-
-class _CompassLabel extends StatelessWidget {
-  const _CompassLabel(this.access);
-
-  final Access access;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    label: access.label,
-    excludeSemantics: true,
-    child: Container(
-      width: 25,
-      height: 25,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: night,
-        border: Border.all(color: const Color(0xFF547061)),
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Text(
-        access == Access.west
-            ? 'P'
-            : access == Access.east
-            ? 'O'
-            : access.code,
-        style: type(10, FontWeight.w800, color: const Color(0xFFE4EEE6)),
-      ),
-    ),
-  );
-}
-
-class _CrossingPainter extends CustomPainter {
-  const _CrossingPainter(this.state, this.light);
-
-  final TrafficState? state;
-  final CrucePalette light;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final lane = math.min(size.width, size.height) * .165;
-    final dark = light == CrucePalette.night;
-    final paint = Paint();
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    final xEnd = center.dx - 7;
-    final yEnd = center.dy - 7;
-    for (final (x, y) in [(-1, -1), (1, -1), (-1, 1), (1, 1)]) {
-      canvas.save();
-      canvas.scale(x.toDouble(), y.toDouble());
-      final block = Rect.fromLTRB(lane + 13, lane + 13, xEnd - 4, yEnd - 4);
-      if (block.isEmpty) {
-        canvas.restore();
-        continue;
-      }
-      final outline = RRect.fromRectAndRadius(block, const Radius.circular(11));
-      canvas.drawRRect(
-        outline.shift(const Offset(2, 3)),
-        paint..color = const Color(0x3214241D),
-      );
-      canvas.drawRRect(
-        outline,
-        paint..color = dark ? const Color(0xFF263D31) : const Color(0xFFB7C7AD),
-      );
-      canvas.drawRRect(
-        outline,
-        paint
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1
-          ..color = dark ? const Color(0xFF4B6353) : const Color(0xFFDFE4D0),
-      );
-      paint.style = PaintingStyle.fill;
-      for (var n = 0; n < 4; n++) {
-        final spot = Offset(
-          block.left + 11 + n * 11,
-          block.top + 11 + n % 2 * 6,
-        );
-        if (!block.deflate(6).contains(spot)) break;
-        final radius = n.isEven ? 6.0 : 4.5;
-        canvas.drawCircle(
-          spot.translate(1.4, 2.6),
-          radius,
-          paint..color = const Color(0x5511231B),
-        );
-        canvas.drawCircle(
-          spot,
-          radius,
-          paint
-            ..color = dark ? const Color(0xFF456652) : const Color(0xFF668B67),
-        );
-        canvas.drawCircle(
-          spot.translate(-1.5, -1.5),
-          radius * .54,
-          paint
-            ..color = dark ? const Color(0xFF547660) : const Color(0xFF8AA97B),
-        );
-      }
-      if (block.width > 65 && block.height > 34) {
-        final roof = RRect.fromRectAndRadius(
-          Rect.fromLTRB(
-            block.right - 37,
-            block.bottom - 23,
-            block.right - 7,
-            block.bottom - 7,
-          ),
-          const Radius.circular(2),
-        );
-        canvas.drawRRect(
-          roof.shift(const Offset(2, 2)),
-          paint..color = const Color(0x44142019),
-        );
-        canvas.drawRRect(
-          roof,
-          paint
-            ..color = dark ? const Color(0xFF405449) : const Color(0xFFD6D8C8),
-        );
-      }
-      canvas.restore();
-    }
-    final road = Path()
-      ..moveTo(-lane, -yEnd)
-      ..lineTo(lane, -yEnd)
-      ..lineTo(lane, -lane - 9)
-      ..quadraticBezierTo(lane, -lane, lane + 9, -lane)
-      ..lineTo(xEnd, -lane)
-      ..lineTo(xEnd, lane)
-      ..lineTo(lane + 9, lane)
-      ..quadraticBezierTo(lane, lane, lane, lane + 9)
-      ..lineTo(lane, yEnd)
-      ..lineTo(-lane, yEnd)
-      ..lineTo(-lane, lane + 9)
-      ..quadraticBezierTo(-lane, lane, -lane - 9, lane)
-      ..lineTo(-xEnd, lane)
-      ..lineTo(-xEnd, -lane)
-      ..lineTo(-lane - 9, -lane)
-      ..quadraticBezierTo(-lane, -lane, -lane, -lane - 9)
-      ..close();
-    canvas.drawShadow(road, const Color(0xAA102219), 7, false);
-    canvas.drawPath(
-      road,
-      paint
-        ..shader = ui.Gradient.linear(
-          Offset(-xEnd, -yEnd),
-          Offset(xEnd, yEnd),
-          dark
-              ? const [Color(0xFF333E39), Color(0xFF222E29)]
-              : const [Color(0xFF5F6B65), Color(0xFF43534D)],
-        ),
-    );
-    paint.shader = null;
-    canvas.drawPath(
-      road,
-      paint
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..color = dark ? const Color(0xFF667B6E) : const Color(0xFFDDE1D0),
-    );
-    paint.style = PaintingStyle.fill;
-    for (final access in Access.values) {
-      canvas.save();
-      canvas.rotate(access.index * math.pi / 2);
-      final end = access.index.isEven ? yEnd : xEnd;
-      for (var offset = lane + 18; offset < end - 8; offset += 12) {
-        canvas.drawLine(
-          Offset(0, -offset),
-          Offset(0, -offset - 5),
-          paint
-            ..strokeWidth = 1.2
-            ..color = const Color(0xFFC0AA75),
-        );
-      }
-      for (final edge in [-1, 1]) {
-        final x = (lane - 4) * edge;
-        if (end > lane + 18) {
-          canvas.drawLine(
-            Offset(x, -lane - 13),
-            Offset(x, -end + 3),
-            paint
-              ..strokeWidth = .85
-              ..color = const Color(0x778E9F97),
-          );
-        }
-      }
-      for (var stripe = -3; stripe <= 3; stripe++) {
-        final x = stripe * lane / 4;
-        canvas.drawRect(
-          Rect.fromLTWH(x - 1.5, -lane - 9, 3, 7),
-          paint..color = const Color(0xFF8D9D91),
-        );
-      }
-      final signal = state?.signal(access) ?? Signal.unknown;
-      final color = signalLight(signal);
-      final stop = Offset(-lane - 5, -lane - 7);
-      if (signal != Signal.unknown) {
-        canvas.drawCircle(
-          stop,
-          12,
-          paint..color = color.withValues(alpha: .18),
-        );
-      }
-      canvas.drawCircle(stop, 8.5, paint..color = night);
-      canvas.drawCircle(stop, 4.6, paint..color = color);
-      canvas.restore();
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _CrossingPainter oldDelegate) =>
-      oldDelegate.light != light ||
-      Access.values.any(
-        (access) => oldDelegate.state?.signal(access) != state?.signal(access),
-      );
-}
-
-class _AccessPanel extends StatelessWidget {
-  const _AccessPanel({
-    required this.state,
-    required this.previous,
-    required this.light,
-  });
-
-  final TrafficState? state;
-  final TrafficState? previous;
-  final CrucePalette light;
-
-  @override
-  Widget build(BuildContext context) {
-    final total = previous?.counts.fold(0, (sum, count) => sum + count);
-    final dark = light == CrucePalette.night;
-    final radius = BorderRadius.circular(22);
-    return DecoratedBox(
-      key: const ValueKey('access-panel'),
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF10271C).withValues(alpha: dark ? .29 : .12),
-            blurRadius: 24,
-            offset: const Offset(0, 9),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 13),
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(color: light.border),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color.lerp(
-                    light.panel,
-                    light.border,
-                    .27,
-                  )!.withValues(alpha: .89),
-                  light.panel.withValues(alpha: .97),
-                ],
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        total == null ? '—' : number(total),
-                        style: figure(46, color: light.foreground),
-                      ),
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Text(
-                        state == null && previous != null
-                            ? 'Vehículos detectados\nen la última lectura'
-                            : 'Vehículos detectados',
-                        style: type(
-                          13,
-                          FontWeight.w700,
-                          color: light.secondary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Por acceso',
-                  style: type(13, FontWeight.w800, color: light.foreground),
-                ),
-                const SizedBox(height: 5),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final textScale =
-                        MediaQuery.textScalerOf(context).scale(14) / 14;
-                    final twoColumns = constraints.maxWidth >= 234 * textScale;
-                    final tileWidth = twoColumns
-                        ? (constraints.maxWidth - 8) / 2
-                        : constraints.maxWidth;
-                    return Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        for (final access in Access.values)
-                          SizedBox(
-                            width: tileWidth,
-                            child: _AccessTile(
-                              access: access,
-                              signal: state?.signal(access) ?? Signal.unknown,
-                              count: previous?.counts[access.index],
-                              light: light,
-                            ),
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AccessTile extends StatelessWidget {
-  const _AccessTile({
+class _Reading extends StatelessWidget {
+  const _Reading({
     required this.access,
     required this.signal,
     required this.count,
-    required this.light,
+    required this.confirmed,
   });
 
   final Access access;
   final Signal signal;
-  final int? count;
+  final int count;
+  final bool confirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    const palette = CrucePalette.night;
+    final right = access == Access.south || access == Access.east;
+    return MergeSemantics(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: const Color(0xDB0D1814),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: right
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
+          children: [
+            Text(
+              access.label,
+              style: type(
+                13,
+                FontWeight.w700,
+                color: palette.foreground,
+                height: 1.15,
+              ),
+            ),
+            Text(
+              signal.label,
+              style: type(
+                21,
+                FontWeight.w800,
+                color: signalLight(signal),
+                spacing: -.6,
+                height: 1.15,
+              ),
+            ),
+            Text(
+              switch (count) {
+                0 => 'Libre',
+                1 => '1 vehículo',
+                _ => '${number(count)} vehículos',
+              },
+              style: type(
+                11,
+                FontWeight.w600,
+                color: palette.foreground,
+                height: 1.25,
+              ),
+            ),
+            if (!confirmed)
+              Text(
+                'sin confirmar',
+                style: type(11, FontWeight.w600, color: palette.secondary),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// Coordenadas de plano.svg, con el centro del cruce en el origen. Cada acceso se dibuja
+// como si fuera el norte y se gira: se conduce por la derecha, así que quien llega desde
+// el norte ocupa la mitad poniente de la calle.
+class _CrossingPainter extends CustomPainter {
+  const _CrossingPainter(this.state);
+
+  static const _plan = Size(1600, 640);
+  static const half = 60.0;
+  // Hasta el borde del plano caben 12 autos por acceso; la cifra exacta va en texto.
+  static const _maxCars = 12;
+  static const _carColors = [
+    Color(0xFFDFE9E2),
+    Color(0xFF9DB4A8),
+    Color(0xFF7FA3B8),
+    Color(0xFFC9B98A),
+  ];
+
+  final TrafficState? state;
+
+  // Igual que BoxFit.cover: el plano llena el espacio y se recorta lo que sobra.
+  static double scaleFor(Size size) =>
+      math.max(size.width / _plan.width, size.height / _plan.height);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final state = this.state;
+    if (state == null) return;
+    final paint = Paint();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(scaleFor(size));
+    for (final access in Access.values) {
+      canvas.save();
+      canvas.rotate(access.index * math.pi / 2);
+      final color = signalLight(state.signal(access));
+      // Oriente y Poniente llegan hasta el borde, más lejos que Norte y Sur.
+      canvas.drawRect(
+        const Rect.fromLTRB(-half, -820, 0, -94),
+        paint..color = color.withValues(alpha: .26),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(-half + 2, -98, half - 5, 6),
+          const Radius.circular(2),
+        ),
+        paint..color = color,
+      );
+      final cars = math.min(state.counts[access.index], _maxCars);
+      for (var i = 0; i < cars; i++) {
+        // Dos pistas, llenas desde la línea de detención hacia atrás.
+        final x = i.isOdd ? -45.0 : -15.0;
+        final y = -106.0 - i ~/ 2 * 35;
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(x - 8, y - 27, 16, 27),
+            const Radius.circular(5),
+          ),
+          paint..color = _carColors[(i * 5 + access.code.codeUnitAt(0)) % 4],
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(x - 5, y - 12, 10, 5),
+            const Radius.circular(1.5),
+          ),
+          paint..color = const Color(0xFF14241E),
+        );
+      }
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CrossingPainter oldDelegate) =>
+      oldDelegate.state != state;
+}
+
+class _Summary extends StatelessWidget {
+  const _Summary({required this.state, required this.light});
+
+  final TrafficState state;
   final CrucePalette light;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-    decoration: BoxDecoration(
-      color: light.background.withValues(alpha: .40),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                access.label,
-                style: type(13, FontWeight.w800, color: light.foreground),
-              ),
-              Row(
-                children: [
-                  Dot(signalInk(signal, light), size: 5),
-                  const SizedBox(width: 5),
-                  Flexible(
-                    child: Text(
-                      signal.label,
-                      style: type(11, FontWeight.w700, color: light.secondary),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+  Widget build(BuildContext context) {
+    final total = state.counts.fold(0, (sum, count) => sum + count);
+    final (stage, target) = state.stage == 'ALL_RED' || state.active.isEmpty
+        ? ('Todo rojo', 'en los cuatro accesos')
+        : (
+            stageLabel(state.stage),
+            'para ${Access.values.where((access) => state.active.contains(access.code)).map((access) => access.label).join(' y ')}',
+          );
+    return SizedBox(
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text.rich(
+            TextSpan(
+              text: stage,
+              children: [
+                TextSpan(
+                  text: ' $target',
+                  style: type(22, FontWeight.w600, color: light.secondary),
+                ),
+              ],
+            ),
+            style: type(
+              22,
+              FontWeight.w800,
+              color: light.foreground,
+              spacing: -.6,
+              height: 1.15,
+            ),
           ),
-        ),
-        const SizedBox(width: 5),
-        Flexible(
-          child: Text(
-            count == null ? '—' : number(count!),
-            textAlign: TextAlign.right,
-            style: figure(21, color: light.foreground),
+          const SizedBox(height: 4),
+          Text(
+            total == 1
+                ? '1 vehículo detectado'
+                : '${number(total)} vehículos detectados',
+            style: type(13, FontWeight.w700, color: light.secondary),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class _Diagnostics extends StatelessWidget {
@@ -953,6 +770,117 @@ class _Diagnostic extends StatelessWidget {
   );
 }
 
+// Los últimos 90 s de cada acceso, igual que en el panel web. Termina en la hora del
+// último latido: si el cruce deja de informar, no alarga la última luz.
+class _Phases extends StatelessWidget {
+  const _Phases({
+    required this.events,
+    required this.until,
+    required this.stale,
+    required this.light,
+  });
+
+  static const _window = 90;
+  // Una fila por acceso, con los del mismo eje juntos.
+  static const _order = [Access.north, Access.south, Access.east, Access.west];
+
+  final List<PhaseEvent> events;
+  final DateTime until;
+  final bool stale;
+  final CrucePalette light;
+
+  @override
+  Widget build(BuildContext context) {
+    final from = until.subtract(const Duration(seconds: _window));
+    final caption = type(11, FontWeight.w600, color: light.secondary);
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionTitle(
+            'Fases del último minuto y medio',
+            color: light.foreground,
+          ),
+          const SizedBox(height: 10),
+          // La lista de cambios que sigue trae los mismos datos en texto.
+          ExcludeSemantics(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final access in _order) ...[
+                  const SizedBox(height: 7),
+                  Text(
+                    access.label,
+                    style: type(12, FontWeight.w700, color: light.foreground),
+                  ),
+                  const SizedBox(height: 3),
+                  SizedBox(
+                    height: 18,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: _PhasePainter(
+                        phaseSpans(events, access, from, until),
+                        from,
+                        light,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 7),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('$_window s antes', style: caption),
+                    Text('${_window ~/ 2} s antes', style: caption),
+                    Text(stale ? 'último dato' : 'ahora', style: caption),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhasePainter extends CustomPainter {
+  const _PhasePainter(this.spans, this.from, this.light);
+
+  final List<PhaseSpan> spans;
+  final DateTime from;
+  final CrucePalette light;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    double x(DateTime at) =>
+        at.difference(from).inMilliseconds /
+        (_Phases._window * 1000) *
+        size.width;
+    for (final (:start, :end, :signal) in spans) {
+      // El rojo es una línea delgada: lo que se compara es cuánto duró cada verde.
+      final red = signal == Signal.red;
+      final height = red ? 4.0 : size.height;
+      final color = signalInk(signal, light);
+      canvas.drawRect(
+        Rect.fromLTWH(
+          x(start),
+          (size.height - height) / 2,
+          math.max(1, x(end) - x(start) - 1),
+          height,
+        ),
+        Paint()..color = red ? color.withValues(alpha: .5) : color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PhasePainter oldDelegate) =>
+      oldDelegate.from != from ||
+      oldDelegate.light != light ||
+      !listEquals(oldDelegate.spans, spans);
+}
+
 class _Events extends StatelessWidget {
   const _Events({
     required this.events,
@@ -971,7 +899,7 @@ class _Events extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionTitle('Cambios de fase', color: light.foreground),
+        SectionTitle('Últimos cambios de fase', color: light.foreground),
         if (failed)
           TextButton(
             onPressed: retry,
@@ -990,25 +918,48 @@ class _Events extends StatelessWidget {
           Divider(height: 17, color: light.border),
           Row(
             children: [
+              Dot(
+                signalInk(switch (event.stage) {
+                  'GREEN' => Signal.green,
+                  'YELLOW' => Signal.yellow,
+                  'ALL_RED' => Signal.red,
+                  _ => Signal.unknown,
+                }, light),
+              ),
+              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  [
-                    stageLabel(event.stage),
-                    if (event.active.isNotEmpty)
-                      Access.values
-                          .where((access) => event.active.contains(access.code))
-                          .map((access) => access.label)
-                          .join(' / '),
-                    if (event.reason != null)
-                      cutLabels[event.reason] ?? event.reason!,
-                  ].join(' · '),
-                  style: type(13, FontWeight.w700, color: light.foreground),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      [
+                        stageLabel(event.stage),
+                        if (event.active.isNotEmpty)
+                          Access.values
+                              .where(
+                                (access) => event.active.contains(access.code),
+                              )
+                              .map((access) => access.label)
+                              .join(', '),
+                      ].join(' · '),
+                      style: type(13, FontWeight.w700, color: light.foreground),
+                    ),
+                    Text(
+                      [
+                        if (event.reason case final reason?)
+                          cutLabels[reason] ?? reason,
+                        modeLabel(event.mode),
+                        if (event.fallback) 'respaldo',
+                      ].join(' · '),
+                      style: type(11, FontWeight.w600, color: light.secondary),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
               Text(
-                dateTimeLabel(event.at),
-                style: type(11, FontWeight.w700, color: light.secondary),
+                clock(event.at),
+                style: type(12, FontWeight.w700, color: light.secondary),
               ),
             ],
           ),

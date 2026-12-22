@@ -74,7 +74,7 @@ ThemeData appTheme(CrucePalette palette) {
         error: dark ? signalRed : const Color(0xFFA1262F),
         onError: dark ? palette.background : Colors.white,
       );
-  return ThemeData(
+  final theme = ThemeData(
     useMaterial3: true,
     colorScheme: colors,
     scaffoldBackgroundColor: palette.background,
@@ -129,6 +129,26 @@ ThemeData appTheme(CrucePalette palette) {
       contentPadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 15),
     ),
   );
+  // Manrope es una fuente variable: sin fijar su eje de peso se dibuja en el más delgado.
+  TextStyle? weigh(TextStyle? style, FontWeight weight) => style?.copyWith(
+    fontWeight: weight,
+    fontVariations: [FontVariation('wght', weight.value.toDouble())],
+  );
+  final text = theme.textTheme;
+  return theme.copyWith(
+    textTheme: text.copyWith(
+      headlineSmall: weigh(text.headlineSmall, FontWeight.w800),
+      titleLarge: weigh(text.titleLarge, FontWeight.w800),
+      titleMedium: weigh(text.titleMedium, FontWeight.w600),
+      titleSmall: weigh(text.titleSmall, FontWeight.w700),
+      bodyLarge: weigh(text.bodyLarge, FontWeight.w500),
+      bodyMedium: weigh(text.bodyMedium, FontWeight.w500),
+      bodySmall: weigh(text.bodySmall, FontWeight.w500),
+      labelLarge: weigh(text.labelLarge, FontWeight.w700),
+      labelMedium: weigh(text.labelMedium, FontWeight.w700),
+      labelSmall: weigh(text.labelSmall, FontWeight.w600),
+    ),
+  );
 }
 
 TextStyle type(
@@ -138,6 +158,7 @@ TextStyle type(
   double? spacing,
   double? height,
 }) => TextStyle(
+  fontFamily: 'Manrope',
   fontSize: size,
   fontWeight: weight,
   fontVariations: [FontVariation('wght', weight.value.toDouble())],
@@ -183,7 +204,13 @@ class Brand extends StatelessWidget {
     children: [
       const Mark(),
       const SizedBox(width: 10),
-      Text('Cruce', style: type(22, FontWeight.w800, spacing: -1.05)),
+      Flexible(
+        child: Text(
+          'Control de tránsito',
+          maxLines: 2,
+          style: type(19, FontWeight.w800, spacing: -.7, height: 1.1),
+        ),
+      ),
     ],
   );
 }

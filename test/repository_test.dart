@@ -31,6 +31,7 @@ void main() {
                 'edad_sensor': 0.1,
                 'respaldo': false,
                 'recibido_en': '2026-11-23T20:15:03.250Z',
+                'reportado_en': '2026-11-23T20:15:03.100Z',
               },
             ]);
           }
@@ -62,6 +63,80 @@ void main() {
       expect((await repository.stats(day, day, Access.east)).total, 0);
     },
   );
+
+  test(
+    'lee las estadísticas de incidencias y completa los días vacíos',
+    () async {
+      final client = SupabaseClient(
+        'https://cruce.test',
+        'sb_publishable_test',
+        httpClient: MockClient((request) async {
+          expect(request.url.path, '/rest/v1/rpc/estadisticas_incidencias');
+          expect(jsonDecode(request.body), {
+            'p_cruce': 'maqueta-01',
+            'p_desde': '2026-12-20',
+            'p_hasta': '2026-12-22',
+          });
+          return _json(request, {
+            'total': 3,
+            'por_tipo': {
+              'otro': {'recibida': 1, 'resuelta': 2},
+            },
+            'serie': [
+              {'periodo': '2026-12-21', 'incidencias': 3},
+            ],
+            'minutos_resolucion': 192.4,
+          });
+        }),
+      );
+      addTearDown(client.dispose);
+      final data = await TrafficRepository(
+        client,
+      ).incidentStats(DateTime.utc(2026, 12, 20), DateTime.utc(2026, 12, 22));
+      expect(data.days, [0, 3, 0]);
+      expect(
+        (data.total, data.resolved, data.count('otro', 'recibida')),
+        (3, 2, 1),
+      );
+      expect(durationLabel(data.resolutionMinutes!), '3 h');
+    },
+  );
+
+  test('las pendientes se piden de la más antigua a la más nueva', () async {
+    final queries = <Map<String, List<String>>>[];
+    final client = SupabaseClient(
+      'https://cruce.test',
+      'sb_publishable_test',
+      httpClient: MockClient((request) async {
+        expect(request.url.path, '/rest/v1/incidencias');
+        if (request.method == 'HEAD') {
+          expect(
+            request.url.queryParameters['estado'],
+            'in.("recibida","en_revision")',
+          );
+          return http.Response(
+            '',
+            200,
+            request: request,
+            headers: {'content-range': '0-3/4'},
+          );
+        }
+        queries.add(request.url.queryParametersAll);
+        return _json(request, []);
+      }),
+    );
+    addTearDown(client.dispose);
+    final repository = TrafficRepository(client);
+    await repository.incidents(IncidentView.pending);
+    await repository.incidents(IncidentView.resolved, author: 'u');
+    expect(queries[0]['order']!.single, startsWith('creada_en.asc'));
+    expect(queries[0].containsKey('autor_id'), isFalse);
+    expect(queries[0]['limit'], ['201']);
+    expect(queries[1]['order']!.single, startsWith('creada_en.desc'));
+    expect(queries[1]['estado'], ['in.("resuelta")']);
+    expect(queries[1]['autor_id'], ['eq.u']);
+    expect(await repository.pendingIncidents(), 4);
+  });
 
   test('envía una incidencia con las cuatro columnas permitidas', () async {
     final client = SupabaseClient(

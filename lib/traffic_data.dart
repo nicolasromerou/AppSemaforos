@@ -106,6 +106,18 @@ const incidentStates = {
   'resuelta': 'Resuelta',
 };
 
+/// Mismos filtros de la lista del panel web.
+enum IncidentView {
+  pending('Pendientes', ['recibida', 'en_revision']),
+  resolved('Resueltas', ['resuelta']),
+  all('Todas', ['recibida', 'en_revision', 'resuelta']);
+
+  const IncidentView(this.label, this.states);
+  final String label;
+  final List<String> states;
+}
+
+const incidentListLimit = 200;
 const incidentNoteLimit = 1000;
 
 String? incidentNoteError(String? note, {required bool closing}) {
@@ -127,6 +139,7 @@ class TrafficState {
     required this.sensorAge,
     required this.fallback,
     required this.receivedAt,
+    required this.reportedAt,
     this.reason,
   });
 
@@ -139,6 +152,7 @@ class TrafficState {
     sensorAge: (row['edad_sensor'] as num).toDouble(),
     fallback: row['respaldo'] as bool,
     receivedAt: DateTime.parse(row['recibido_en'] as String),
+    reportedAt: DateTime.parse(row['reportado_en'] as String),
     reason: row['motivo_texto'] as String?,
   );
 
@@ -158,6 +172,7 @@ class TrafficState {
       sensorAge: 0.1,
       fallback: false,
       receivedAt: now,
+      reportedAt: now,
     );
   }
 
@@ -169,36 +184,79 @@ class TrafficState {
   final double sensorAge;
   final bool fallback;
   final DateTime receivedAt;
+
+  /// Hora del latido según el controlador: el mismo reloj de los cambios de fase.
+  final DateTime reportedAt;
   final String? reason;
 
   bool isStale(DateTime now) =>
       now.difference(receivedAt) > const Duration(seconds: 3);
 
-  Signal signal(Access access) {
-    if (!active.contains(access.code)) return Signal.red;
-    return switch (stage) {
-      'GREEN' => Signal.green,
-      'YELLOW' => Signal.yellow,
-      'ALL_RED' => Signal.red,
-      _ => Signal.unknown,
-    };
-  }
+  Signal signal(Access access) => _signalFor(stage, active, access);
+}
+
+Signal _signalFor(String stage, Iterable<String> active, Access access) {
+  if (!active.contains(access.code)) return Signal.red;
+  return switch (stage) {
+    'GREEN' => Signal.green,
+    'YELLOW' => Signal.yellow,
+    'ALL_RED' => Signal.red,
+    _ => Signal.unknown,
+  };
 }
 
 class PhaseEvent {
-  const PhaseEvent(this.stage, this.active, this.at, this.reason);
+  const PhaseEvent(
+    this.stage,
+    this.active,
+    this.at, {
+    required this.mode,
+    this.fallback = false,
+    this.reason,
+  });
 
   factory PhaseEvent.fromJson(Map<String, dynamic> row) => PhaseEvent(
     row['etapa'] as String,
     List<String>.from(row['activos'] as List),
     DateTime.parse(row['ocurrido_en'] as String),
-    row['motivo'] as String?,
+    mode: row['modo_activo'] as String,
+    fallback: row['respaldo'] as bool,
+    reason: row['motivo'] as String?,
   );
 
   final String stage;
   final List<String> active;
   final DateTime at;
+  final String mode;
+  final bool fallback;
   final String? reason;
+}
+
+typedef PhaseSpan = ({DateTime start, DateTime end, Signal signal});
+
+/// Tramos de color de un acceso entre [from] y [to]. Cada cambio dura hasta el
+/// siguiente y los seguidos del mismo color se unen, igual que en el panel web.
+List<PhaseSpan> phaseSpans(
+  List<PhaseEvent> events,
+  Access access,
+  DateTime from,
+  DateTime to,
+) {
+  final ordered = [...events]..sort((a, b) => a.at.compareTo(b.at));
+  final spans = <PhaseSpan>[];
+  for (final (index, event) in ordered.indexed) {
+    final next = index + 1 < ordered.length ? ordered[index + 1].at : to;
+    final start = event.at.isBefore(from) ? from : event.at;
+    final end = next.isAfter(to) ? to : next;
+    if (!end.isAfter(start)) continue;
+    final signal = _signalFor(event.stage, event.active, access);
+    if (spans.isNotEmpty && spans.last.signal == signal) {
+      spans.last = (start: spans.last.start, end: end, signal: signal);
+    } else {
+      spans.add((start: start, end: end, signal: signal));
+    }
+  }
+  return spans;
 }
 
 class TrafficInterval {
@@ -217,6 +275,136 @@ class TrafficInterval {
   final int pickups;
   final int buses;
   int get total => autos + pickups + buses;
+}
+
+/// Duración en la unidad que se lee mejor, igual que en el panel web.
+String durationLabel(num minutes) {
+  if (minutes < 60) return '${minutes.floor()} min';
+  final hours = (minutes / 60).floor();
+  if (hours < 48) return '$hours h';
+  return '${(hours / 24).floor()} días';
+}
+
+const maxDailyBars = 93;
+
+class ChartBar {
+  const ChartBar(this.label, this.values, {String? detail})
+    : detail = detail ?? label;
+
+  /// Texto corto bajo el eje; [detail] es el del cuadro que se abre al tocar.
+  final String label;
+  final String detail;
+  final List<int> values;
+  int get total => values.fold(0, (sum, value) => sum + value);
+}
+
+/// Una barra por día desde [start]; sobre tres meses, una por mes, porque las
+/// diarias ya no se distinguen.
+List<ChartBar> dayBars(DateTime start, List<List<int>> days) {
+  final bars = <ChartBar>[];
+  for (final (index, values) in days.indexed) {
+    final day = start.add(Duration(days: index));
+    if (days.length <= maxDailyBars) {
+      bars.add(ChartBar(DateFormat('d MMM', 'es_CL').format(day), values));
+    } else if (bars.isEmpty || day.day == 1) {
+      bars.add(
+        ChartBar(
+          DateFormat('MMM', 'es_CL').format(day),
+          [...values],
+          detail: DateFormat('MMM y', 'es_CL').format(day),
+        ),
+      );
+    } else {
+      for (final (series, value) in values.indexed) {
+        bars.last.values[series] += value;
+      }
+    }
+  }
+  return bars;
+}
+
+/// Marcas enteras y redondas (1, 2 o 5 por potencia de diez) desde cero hasta
+/// cubrir [peak]. Es la misma regla de los gráficos del panel web.
+List<int> axisMarks(int peak) {
+  final top = max(1, peak);
+  var base = 1;
+  while (base * 50 < top) {
+    base *= 10;
+  }
+  final step = [
+    1,
+    2,
+    5,
+    10,
+  ].map((n) => n * base).firstWhere((n) => n * 5 >= top);
+  return [for (var mark = 0; mark < top + step; mark += step) mark];
+}
+
+class IncidentStats {
+  const IncidentStats({
+    required this.total,
+    required this.byType,
+    required this.days,
+    required this.resolutionMinutes,
+  });
+
+  factory IncidentStats.fromJson(
+    Map<String, dynamic> row,
+    DateTime start,
+    DateTime end,
+  ) {
+    // La función solo trae los días con incidencias; los demás van en cero.
+    final reported = {
+      for (final item in (row['serie'] as List).cast<Map<String, dynamic>>())
+        item['periodo'] as String: (item['incidencias'] as num).toInt(),
+    };
+    return IncidentStats(
+      total: (row['total'] as num).toInt(),
+      byType: {
+        for (final item in (row['por_tipo'] as Map).entries)
+          item.key as String: Map<String, int>.from(item.value as Map),
+      },
+      days: [
+        for (
+          var day = start;
+          !day.isAfter(end);
+          day = day.add(const Duration(days: 1))
+        )
+          reported[isoDate(day)] ?? 0,
+      ],
+      resolutionMinutes: row['minutos_resolucion'] as num?,
+    );
+  }
+
+  factory IncidentStats.preview(DateTime start, DateTime end) {
+    final days = [
+      for (var index = 0; index <= end.difference(start).inDays; index++)
+        index % 3 == 0 ? 1 : 0,
+    ];
+    final total = days.fold(0, (sum, count) => sum + count);
+    return IncidentStats(
+      total: total,
+      byType: {
+        'intermitente': {'en_revision': 1},
+        if (total > 1) 'luz_apagada': {'resuelta': total - 1},
+      },
+      days: days,
+      resolutionMinutes: total > 1 ? 190 : null,
+    );
+  }
+
+  final int total;
+
+  /// Tipo → estado actual → cantidad.
+  final Map<String, Map<String, int>> byType;
+  final List<int> days;
+  final num? resolutionMinutes;
+
+  int count(String type, String state) => byType[type]?[state] ?? 0;
+  int received(String type) =>
+      (byType[type] ?? const {}).values.fold(0, (sum, count) => sum + count);
+  int get resolved =>
+      byType.values.fold(0, (sum, states) => sum + (states['resuelta'] ?? 0));
 }
 
 class TrafficStats {
@@ -441,18 +629,24 @@ class IncidentPhoto {
   final String mime;
 }
 
+typedef Profile = ({Role role, String? name});
+
 class TrafficRepository {
   const TrafficRepository(this.client);
 
   final SupabaseClient client;
 
-  Future<Role> role(String id) async {
+  Future<Profile> profile(String id) async {
     final row = await client
         .from('perfiles')
-        .select('rol')
+        .select('rol,nombre')
         .eq('id', id)
         .maybeSingle();
-    return Role.fromCode(row?['rol'] as String?);
+    final name = (row?['nombre'] as String?)?.trim() ?? '';
+    return (
+      role: Role.fromCode(row?['rol'] as String?),
+      name: name.isEmpty ? null : name,
+    );
   }
 
   Future<String> crossingName() async {
@@ -479,7 +673,8 @@ class TrafficRepository {
         .select()
         .eq('cruce_id', cruceId)
         .order('ocurrido_en')
-        .limit(8);
+        // Alcanza para los 90 s del diagrama aunque los verdes sean cortos.
+        .limit(60);
     return rows.map(PhaseEvent.fromJson).toList();
   }
 
@@ -505,12 +700,37 @@ class TrafficRepository {
     );
   }
 
-  Future<List<Incident>> incidents(String? user) async {
-    final query = client.from('incidencias').select().eq('cruce_id', cruceId);
-    final rows = await (user == null ? query : query.eq('autor_id', user))
-        .order('creada_en', ascending: false);
+  Future<IncidentStats> incidentStats(DateTime start, DateTime end) async {
+    final result = await client.rpc(
+      'estadisticas_incidencias',
+      params: {
+        'p_cruce': cruceId,
+        'p_desde': isoDate(start),
+        'p_hasta': isoDate(end),
+      },
+    );
+    return IncidentStats.fromJson(result as Map<String, dynamic>, start, end);
+  }
+
+  /// Pide una fila más que [incidentListLimit] para saber si quedaron fuera.
+  Future<List<Incident>> incidents(IncidentView view, {String? author}) async {
+    final query = client
+        .from('incidencias')
+        .select()
+        .eq('cruce_id', cruceId)
+        .inFilter('estado', view.states);
+    final rows = await (author == null ? query : query.eq('autor_id', author))
+        // Las pendientes, de la más antigua a la más nueva: primero lo que más espera.
+        .order('creada_en', ascending: view == IncidentView.pending)
+        .limit(incidentListLimit + 1);
     return rows.map(Incident.fromJson).toList();
   }
+
+  Future<int> pendingIncidents() => client
+      .from('incidencias')
+      .count()
+      .eq('cruce_id', cruceId)
+      .inFilter('estado', IncidentView.pending.states);
 
   Future<Incident?> incident(String id) async {
     final row = await client
@@ -549,7 +769,9 @@ class TrafficRepository {
             item['estado_nuevo'] as String,
             item['nota'] as String?,
             DateTime.parse(item['cambiado_en'] as String),
-            responsible: names[item['responsable_id']],
+            responsible: item['responsable_id'] == null
+                ? 'Cuenta eliminada'
+                : names[item['responsable_id']] ?? 'Operador',
           ),
         )
         .toList();

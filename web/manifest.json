@@ -1,6 +1,6 @@
 {
-    "name": "Cruce",
-    "short_name": "Cruce",
+    "name": "Control de tránsito",
+    "short_name": "Control de tránsito",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#F2F4EE",

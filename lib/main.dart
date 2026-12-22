@@ -97,7 +97,7 @@ class _CruceAppState extends State<CruceApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Cruce',
+    title: 'Control de tránsito',
     debugShowCheckedModeBanner: false,
     locale: const Locale('es', 'CL'),
     supportedLocales: const [Locale('es', 'CL')],
@@ -118,7 +118,7 @@ class _CruceAppState extends State<CruceApp> {
                   SizedBox(height: 18),
                   SectionTitle('No se pudo conectar al servicio'),
                   SizedBox(height: 9),
-                  Text('Revisa la configuración de conexión de Cruce.'),
+                  Text('Revisa la configuración de conexión de la app.'),
                 ],
               ),
             ),
@@ -197,19 +197,20 @@ class _ProfileGate extends StatefulWidget {
 }
 
 class _ProfileGateState extends State<_ProfileGate> {
-  late Future<Role> _role = _loadRole();
+  late Future<Profile> _profile = _loadProfile();
 
-  Future<Role> _loadRole() => widget.repository
-      .role(widget.user.id)
+  Future<Profile> _loadProfile() => widget.repository
+      .profile(widget.user.id)
       .timeout(const Duration(seconds: 12));
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Role>(
-    future: _role,
+  Widget build(BuildContext context) => FutureBuilder<Profile>(
+    future: _profile,
     builder: (context, snapshot) {
       if (snapshot.hasData) {
         return _Workspace(
-          role: snapshot.data!,
+          role: snapshot.data!.role,
+          name: snapshot.data!.name,
           user: widget.user,
           repository: widget.repository,
         );
@@ -223,7 +224,8 @@ class _ProfileGateState extends State<_ProfileGate> {
                     const Text('No se pudo cargar tu perfil.'),
                     const SizedBox(height: 10),
                     FilledButton(
-                      onPressed: () => setState(() => _role = _loadRole()),
+                      onPressed: () =>
+                          setState(() => _profile = _loadProfile()),
                       child: const Text('Reintentar'),
                     ),
                     TextButton(
@@ -330,7 +332,7 @@ class _WelcomeState extends State<_Welcome> {
         PageHeader(
           title: connected
               ? (_register ? 'Crea tu cuenta' : 'Inicia sesión')
-              : 'Control de tránsito',
+              : 'Explora la app',
           subtitle: connected
               ? 'Cruce de la maqueta 3D'
               : 'Consulta el estado del cruce y sigue tus reportes.',
@@ -491,12 +493,14 @@ enum _Destination {
 class _Workspace extends StatefulWidget {
   const _Workspace({
     required this.role,
+    this.name,
     this.repository,
     this.user,
     this.onExitDemo,
   });
 
   final Role role;
+  final String? name;
   final TrafficRepository? repository;
   final User? user;
   final VoidCallback? onExitDemo;
@@ -508,6 +512,59 @@ class _Workspace extends StatefulWidget {
 class _WorkspaceState extends State<_Workspace> {
   _Destination _selected = _Destination.monitor;
   final _visited = {_Destination.monitor};
+  int _pending = 0;
+  RealtimeChannel? _channel;
+
+  // Quien opera ve en el menú cuántas incidencias esperan atención, sin entrar a la lista.
+  @override
+  void initState() {
+    super.initState();
+    final repository = widget.repository;
+    if (repository == null || widget.role != Role.operator) return;
+    _channel = repository.client
+        .channel('flutter-pending-${DateTime.now().microsecondsSinceEpoch}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'incidencias',
+          callback: (_) => unawaited(_countPending()),
+        )
+        .subscribe((status, _) {
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            unawaited(_countPending());
+          }
+        });
+    unawaited(_countPending());
+  }
+
+  Future<void> _countPending() async {
+    if (!mounted) return;
+    try {
+      final count = await widget.repository!.pendingIncidents().timeout(
+        const Duration(seconds: 12),
+      );
+      if (mounted) setState(() => _pending = count);
+    } catch (_) {
+      // Es un dato de apoyo: si falla, queda el último y la lista avisa del error.
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_channel case final channel?) {
+      unawaited(widget.repository!.client.removeChannel(channel));
+    }
+    super.dispose();
+  }
+
+  Widget _icon(_Destination destination, {Color? color, double? size}) => Badge(
+    isLabelVisible: destination == _Destination.incidents && _pending > 0,
+    label: Text(
+      '$_pending',
+      semanticsLabel: _pending == 1 ? '1 pendiente' : '$_pending pendientes',
+    ),
+    child: Icon(destination.icon, color: color, size: size),
+  );
 
   void _select(_Destination destination) => setState(() {
     _selected = destination;
@@ -527,6 +584,7 @@ class _WorkspaceState extends State<_Workspace> {
     ),
     _Destination.account => _Account(
       role: widget.role,
+      name: widget.name,
       user: widget.user,
       repository: widget.repository,
       onExitDemo: widget.onExitDemo,
@@ -592,8 +650,8 @@ class _WorkspaceState extends State<_Workspace> {
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(11),
                             ),
-                            leading: Icon(
-                              destination.icon,
+                            leading: _icon(
+                              destination,
                               color: _selected == destination
                                   ? palette.accent
                                   : palette.secondary,
@@ -653,7 +711,7 @@ class _WorkspaceState extends State<_Workspace> {
           destinations: [
             for (final destination in destinations)
               NavigationDestination(
-                icon: Icon(destination.icon),
+                icon: _icon(destination),
                 label: destination.label,
               ),
           ],
@@ -678,12 +736,14 @@ Future<void> _signOut(BuildContext context, SupabaseClient client) async {
 class _Account extends StatefulWidget {
   const _Account({
     required this.role,
+    required this.name,
     required this.user,
     required this.repository,
     required this.onExitDemo,
   });
 
   final Role role;
+  final String? name;
   final User? user;
   final TrafficRepository? repository;
   final VoidCallback? onExitDemo;
@@ -752,10 +812,16 @@ class _AccountState extends State<_Account> {
               size: 31,
             ),
             const SizedBox(height: 9),
-            SectionTitle(widget.user?.email ?? 'Sesión de demostración'),
+            SectionTitle(
+              widget.name ?? widget.user?.email ?? 'Sesión de demostración',
+            ),
             const SizedBox(height: 5),
             Text(
-              widget.role.label,
+              [
+                widget.role.label,
+                if ((widget.name, widget.user?.email) case (_?, final email?))
+                  email,
+              ].join('\n'),
               style: type(
                 13,
                 FontWeight.w700,

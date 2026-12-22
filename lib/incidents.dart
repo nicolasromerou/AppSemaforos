@@ -25,10 +25,14 @@ class IncidentsPage extends StatefulWidget {
 
 class _IncidentsPageState extends State<IncidentsPage> {
   List<Incident> _rows = [];
+  // Quien opera atiende las pendientes de todos; el resto sigue sus propios reportes.
+  late IncidentView _view = widget.role == Role.operator
+      ? IncidentView.pending
+      : IncidentView.all;
+  late bool _onlyMine = widget.role != Role.operator;
   bool _loading = true;
   bool _failed = false;
   bool _dirty = false;
-  bool _showAll = false;
   Future<void>? _request;
   RealtimeChannel? _channel;
 
@@ -90,13 +94,13 @@ class _IncidentsPageState extends State<IncidentsPage> {
   Future<void> _read() async {
     while (_dirty && mounted) {
       _dirty = false;
-      final showAll = _showAll;
+      final filter = (_view, _onlyMine);
       try {
         final rows = await widget.repository!
-            .incidents(showAll ? null : widget.userId!)
+            .incidents(_view, author: _onlyMine ? widget.userId! : null)
             .timeout(const Duration(seconds: 12));
         if (!mounted) return;
-        if (showAll != _showAll) continue;
+        if (filter != (_view, _onlyMine)) continue;
         setState(() {
           _rows = rows;
           _loading = false;
@@ -104,7 +108,7 @@ class _IncidentsPageState extends State<IncidentsPage> {
         });
       } catch (_) {
         if (!mounted) return;
-        if (showAll != _showAll) continue;
+        if (filter != (_view, _onlyMine)) continue;
         setState(() {
           _loading = false;
           _failed = true;
@@ -113,10 +117,12 @@ class _IncidentsPageState extends State<IncidentsPage> {
     }
   }
 
-  void _show(bool showAll) {
-    if (showAll == _showAll) return;
+  void _show(IncidentView view, bool onlyMine) {
+    if (view == _view && onlyMine == _onlyMine) return;
     setState(() {
-      _showAll = showAll;
+      _view = view;
+      _onlyMine = onlyMine;
+      if (widget.repository == null) return;
       _rows = [];
       _loading = true;
       _failed = false;
@@ -149,12 +155,22 @@ class _IncidentsPageState extends State<IncidentsPage> {
   @override
   Widget build(BuildContext context) {
     final repository = widget.repository;
+    final operator = repository != null && widget.role == Role.operator;
+    final rows = _rows
+        .where((row) => _view.states.contains(row.state))
+        .take(incidentListLimit)
+        .toList();
+    final hint = type(
+      13,
+      FontWeight.w600,
+      color: CrucePalette.of(context).secondary,
+    );
     return PageBody(
       refresh: repository == null ? null : _load,
       children: [
         PageHeader(
           title: 'Incidencias',
-          subtitle: _showAll ? 'Reportes del cruce' : 'Mis reportes del cruce',
+          subtitle: _onlyMine ? 'Mis reportes del cruce' : 'Reportes del cruce',
           trailing: repository == null
               ? null
               : IconButton(
@@ -164,24 +180,25 @@ class _IncidentsPageState extends State<IncidentsPage> {
                 ),
         ),
         const SizedBox(height: 18),
-        if (repository != null && widget.role == Role.operator) ...[
-          Wrap(
-            spacing: 8,
-            children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final view in IncidentView.values)
               ChoiceChip(
-                label: const Text('Mis reportes'),
-                selected: !_showAll,
-                onSelected: (_) => _show(false),
+                label: Text(view.label),
+                selected: view == _view,
+                onSelected: (_) => _show(view, _onlyMine),
               ),
-              ChoiceChip(
-                label: const Text('Todos'),
-                selected: _showAll,
-                onSelected: (_) => _show(true),
+            if (operator)
+              FilterChip(
+                label: const Text('Solo los míos'),
+                selected: _onlyMine,
+                onSelected: (onlyMine) => _show(_view, onlyMine),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
+          ],
+        ),
+        const SizedBox(height: 12),
         if (repository != null) ...[
           Align(
             alignment: Alignment.centerLeft,
@@ -205,7 +222,21 @@ class _IncidentsPageState extends State<IncidentsPage> {
           ),
           const SizedBox(height: 10),
         ],
-        if (_rows.isEmpty && !_loading && !_failed)
+        if (_rows.length > incidentListLimit) ...[
+          Notice(
+            'Se muestran solo $incidentListLimit, '
+            '${_view == IncidentView.pending ? 'las que llevan más tiempo esperando' : 'las más recientes'}.',
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (_view == IncidentView.pending && rows.length > 1) ...[
+          Text(
+            'Las que llevan más tiempo esperando aparecen primero.',
+            style: hint,
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (rows.isEmpty && !_loading && !_failed)
           Panel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -216,13 +247,18 @@ class _IncidentsPageState extends State<IncidentsPage> {
                   size: 28,
                 ),
                 const SizedBox(height: 9),
-                SectionTitle(
-                  _showAll ? 'Aún no hay reportes' : 'Aún no tienes reportes',
-                ),
+                SectionTitle(switch (_view) {
+                  IncidentView.pending => 'No hay incidencias pendientes',
+                  IncidentView.resolved => 'Aún no hay incidencias resueltas',
+                  IncidentView.all =>
+                    _onlyMine
+                        ? 'Aún no tienes reportes'
+                        : 'Aún no hay reportes',
+                }),
               ],
             ),
           ),
-        for (final row in _rows) ...[
+        for (final row in rows) ...[
           _IncidentTile(
             row,
             onTap: () => Navigator.of(context).push(
@@ -241,6 +277,13 @@ class _IncidentsPageState extends State<IncidentsPage> {
     );
   }
 }
+
+const _typeIcons = {
+  'luz_apagada': Icons.lightbulb_outline_rounded,
+  'intermitente': Icons.bolt_rounded,
+  'tiempo_anomalo': Icons.timer_outlined,
+  'dano_fisico': Icons.build_outlined,
+};
 
 class _IncidentTile extends StatelessWidget {
   const _IncidentTile(this.incident, {required this.onTap});
@@ -262,6 +305,11 @@ class _IncidentTile extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Row(
           children: [
+            Icon(
+              _typeIcons[incident.type] ?? Icons.help_outline_rounded,
+              color: CrucePalette.of(context).secondary,
+            ),
+            const SizedBox(width: 13),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,8 +338,16 @@ class _IncidentTile extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  if (incident.state != 'resuelta')
+                    Text(
+                      'Esperando hace ${durationLabel(DateTime.now().difference(incident.createdAt).inMinutes.clamp(0, 1 << 31))}',
+                      style: type(13, FontWeight.w800),
+                    ),
                   Text(
-                    dateTimeLabel(incident.createdAt),
+                    [
+                      dateTimeLabel(incident.createdAt),
+                      if (incident.photoPath != null) 'con foto',
+                    ].join(' · '),
                     style: type(
                       11,
                       FontWeight.w700,
@@ -323,6 +379,7 @@ class _IncidentBadge extends StatelessWidget {
     final color = switch (state) {
       'resuelta' => Signal.green,
       'en_revision' => Signal.yellow,
+      'recibida' => Signal.red,
       _ => Signal.unknown,
     };
     return StatusPill(
@@ -403,15 +460,30 @@ class _IncidentDetailState extends State<IncidentDetail> {
           final error = incidentNoteError(note, closing: closing);
           return AlertDialog(
             title: Text(closing ? 'Resolver incidencia' : 'Marcar en revisión'),
-            content: TextField(
-              decoration: InputDecoration(
-                labelText: closing ? 'Nota de cierre' : 'Nota opcional',
-                counterText: '${note.runes.length} / $incidentNoteLimit',
-                errorText: note.isEmpty ? null : error,
-              ),
-              maxLength: incidentNoteLimit,
-              maxLines: 3,
-              onChanged: (value) => update(() => note = value.trim()),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (closing && _incident.photoPath != null) ...[
+                  const Notice(
+                    'Al resolverla se elimina la foto adjunta. No se puede deshacer.',
+                    icon: Icons.warning_amber_rounded,
+                    alert: true,
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                TextField(
+                  decoration: InputDecoration(
+                    labelText: closing ? 'Nota de cierre' : 'Nota opcional',
+                    counterText: '${note.runes.length} / $incidentNoteLimit',
+                    errorText: note.isEmpty ? null : error,
+                  ),
+                  maxLength: incidentNoteLimit,
+                  maxLines: 3,
+                  onChanged: (value) => update(() => note = value.trim()),
+                ),
+              ],
             ),
             actions: [
               TextButton(
@@ -779,102 +851,128 @@ class _ReportPageState extends State<ReportPage> {
     canPop: !_busy,
     child: Scaffold(
       appBar: AppBar(title: const Text('Nuevo reporte')),
-      body: PageBody(
-        children: [
-          const PageHeader(title: 'Reportar incidencia', subtitle: previewName),
-          const SizedBox(height: 16),
-          Panel(
-            child: Form(
-              key: _form,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  DropdownButtonFormField<String>(
-                    initialValue: _type,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Tipo de incidencia',
-                    ),
-                    items: [
-                      for (final type in incidentTypes.entries)
-                        DropdownMenuItem(
-                          value: type.key,
-                          child: Text(type.value),
-                        ),
-                    ],
-                    onChanged: _busy
-                        ? null
-                        : (value) => setState(() => _type = value),
-                    validator: (value) =>
-                        value == null ? 'Selecciona un tipo.' : null,
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: _description,
-                    enabled: !_busy,
-                    minLines: 3,
-                    maxLines: 6,
-                    maxLength: 1000,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
-                      labelText: 'Descripción',
-                      alignLabelWithHint: true,
-                    ),
-                    validator: (value) =>
-                        switch ((value ?? '').trim().runes.length) {
-                          < 5 => 'Escribe al menos 5 caracteres.',
-                          > 1000 => 'Escribe hasta 1000 caracteres.',
-                          _ => null,
-                        },
-                  ),
-                  const SizedBox(height: 10),
-                  if (_photo case final photo?) ...[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.memory(
-                        photo.bytes,
-                        height: 150,
-                        fit: BoxFit.contain,
-                        semanticLabel: 'Vista previa de la foto',
+      // El formulario llena la pantalla: la descripción toma el alto que sobra y, si no
+      // cabe (teclado, foto o letra grande), se desplaza.
+      body: SafeArea(
+        top: false,
+        child: Form(
+          key: _form,
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1120),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(19, 16, 19, 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const PageHeader(
+                            title: 'Reportar incidencia',
+                            subtitle: previewName,
+                          ),
+                          const SizedBox(height: 20),
+                          DropdownButtonFormField<String>(
+                            initialValue: _type,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Tipo de incidencia',
+                            ),
+                            items: [
+                              for (final type in incidentTypes.entries)
+                                DropdownMenuItem(
+                                  value: type.key,
+                                  child: Text(type.value),
+                                ),
+                            ],
+                            onChanged: _busy
+                                ? null
+                                : (value) => setState(() => _type = value),
+                            validator: (value) =>
+                                value == null ? 'Selecciona un tipo.' : null,
+                          ),
+                          const SizedBox(height: 14),
+                          Expanded(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 150),
+                              child: TextFormField(
+                                controller: _description,
+                                enabled: !_busy,
+                                expands: true,
+                                maxLines: null,
+                                textAlignVertical: TextAlignVertical.top,
+                                maxLength: 1000,
+                                textCapitalization:
+                                    TextCapitalization.sentences,
+                                decoration: const InputDecoration(
+                                  labelText: 'Descripción',
+                                  alignLabelWithHint: true,
+                                ),
+                                validator: (value) => switch ((value ?? '')
+                                    .trim()
+                                    .runes
+                                    .length) {
+                                  < 5 => 'Escribe al menos 5 caracteres.',
+                                  > 1000 => 'Escribe hasta 1000 caracteres.',
+                                  _ => null,
+                                },
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          if (_photo case final photo?) ...[
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(
+                                photo.bytes,
+                                height: 150,
+                                fit: BoxFit.contain,
+                                semanticLabel: 'Vista previa de la foto',
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () => setState(() => _photo = null),
+                              icon: const Icon(Icons.close_rounded),
+                              label: const Text('Quitar foto'),
+                            ),
+                          ] else ...[
+                            OutlinedButton.icon(
+                              onPressed: _busy || _picking ? null : _pick,
+                              icon: const Icon(Icons.add_a_photo_outlined),
+                              label: const Text('Adjuntar foto'),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              'Opcional · JPEG, PNG o WebP · hasta 5 MB',
+                              style: type(
+                                11,
+                                FontWeight.w700,
+                                color: CrucePalette.of(context).secondary,
+                              ),
+                            ),
+                          ],
+                          if (_error case final error?) ...[
+                            const SizedBox(height: 12),
+                            Notice(error, alert: true),
+                          ],
+                          const SizedBox(height: 17),
+                          FilledButton(
+                            onPressed: _busy || _picking ? null : _submit,
+                            child: Text(_busy ? 'Enviando…' : 'Enviar reporte'),
+                          ),
+                        ],
                       ),
                     ),
-                    TextButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() => _photo = null),
-                      icon: const Icon(Icons.close_rounded),
-                      label: const Text('Quitar foto'),
-                    ),
-                  ] else ...[
-                    OutlinedButton.icon(
-                      onPressed: _busy || _picking ? null : _pick,
-                      icon: const Icon(Icons.add_a_photo_outlined),
-                      label: const Text('Adjuntar foto'),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      'Opcional · JPEG, PNG o WebP · hasta 5 MB',
-                      style: type(
-                        11,
-                        FontWeight.w700,
-                        color: CrucePalette.of(context).secondary,
-                      ),
-                    ),
-                  ],
-                  if (_error case final error?) ...[
-                    const SizedBox(height: 12),
-                    Notice(error, alert: true),
-                  ],
-                  const SizedBox(height: 17),
-                  FilledButton(
-                    onPressed: _busy || _picking ? null : _submit,
-                    child: Text(_busy ? 'Enviando…' : 'Enviar reporte'),
                   ),
-                ],
+                ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     ),
   );

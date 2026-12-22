@@ -26,7 +26,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
   late DateTime _start = _end.subtract(const Duration(days: 6));
   Access? _access;
   int _request = 0;
+  bool _showIncidents = false;
   TrafficStats? _data;
+  IncidentStats? _incidents;
   bool _loading = true;
   bool _failed = false;
 
@@ -42,16 +44,29 @@ class _StatisticsPageState extends State<StatisticsPage> {
       _loading = true;
       _failed = false;
       _data = null;
+      _incidents = null;
     });
     try {
-      final data = widget.repository == null
-          ? TrafficStats.preview(_start, _end, _access)
-          : await widget.repository!
-                .stats(_start, _end, _access)
-                .timeout(const Duration(seconds: 12));
+      final repository = widget.repository;
+      TrafficStats? data;
+      IncidentStats? incidents;
+      if (_showIncidents) {
+        incidents = repository == null
+            ? IncidentStats.preview(_start, _end)
+            : await repository
+                  .incidentStats(_start, _end)
+                  .timeout(const Duration(seconds: 12));
+      } else {
+        data = repository == null
+            ? TrafficStats.preview(_start, _end, _access)
+            : await repository
+                  .stats(_start, _end, _access)
+                  .timeout(const Duration(seconds: 12));
+      }
       if (!mounted || request != _request) return;
       setState(() {
         _data = data;
+        _incidents = incidents;
         _loading = false;
       });
     } catch (_) {
@@ -83,10 +98,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
       range.start.day,
     );
     final end = DateTime.utc(range.end.year, range.end.month, range.end.day);
-    if (end.difference(start).inDays > 92) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Selecciona hasta 93 días.')),
-      );
+    if (end.difference(start).inDays > 365) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Selecciona hasta un año.')));
       return;
     }
     _start = start;
@@ -94,9 +109,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
     await _load();
   }
 
-  void _preset(int days) {
+  void _preset(DateTime start) {
     _end = _today;
-    _start = _end.subtract(Duration(days: days - 1));
+    _start = start;
     unawaited(_load());
   }
 
@@ -104,15 +119,38 @@ class _StatisticsPageState extends State<StatisticsPage> {
   Widget build(BuildContext context) {
     final data = _data;
     final format = DateFormat('d MMM y', 'es_CL');
-    final days = _end.difference(_start).inDays + 1;
+    final incidents = _incidents;
+    final today = _today;
+    final monthly = _end.difference(_start).inDays >= maxDailyBars;
     return PageBody(
       refresh: _load,
       children: [
-        const PageHeader(
+        PageHeader(
           title: 'Estadísticas',
-          subtitle: 'Flujo vehicular del cruce central',
+          subtitle: _showIncidents
+              ? 'Incidencias reportadas del cruce'
+              : 'Flujo vehicular del cruce central',
         ),
-        const SizedBox(height: 19),
+        const SizedBox(height: 16),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: [
+            for (final (value, label) in [
+              (false, 'Tráfico'),
+              (true, 'Incidencias'),
+            ])
+              ButtonSegment(
+                value: value,
+                label: Text(label, style: type(14, FontWeight.w700)),
+              ),
+          ],
+          selected: {_showIncidents},
+          onSelectionChanged: (selection) {
+            _showIncidents = selection.single;
+            unawaited(_load());
+          },
+        ),
+        const SizedBox(height: 12),
         Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -122,15 +160,16 @@ class _StatisticsPageState extends State<StatisticsPage> {
                 runSpacing: 5,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  for (final (length, label) in [
-                    (1, 'Hoy'),
-                    (7, '7 días'),
-                    (30, '30 días'),
+                  for (final (start, label) in [
+                    (today, 'Hoy'),
+                    (today.subtract(const Duration(days: 6)), '7 días'),
+                    (today.subtract(const Duration(days: 29)), '30 días'),
+                    (DateTime.utc(today.year), 'Este año'),
                   ])
                     ChoiceChip(
                       label: Text(label),
-                      selected: days == length && _end == _today,
-                      onSelected: (_) => _preset(length),
+                      selected: _start == start && _end == today,
+                      onSelected: (_) => _preset(start),
                     ),
                   OutlinedButton.icon(
                     onPressed: _selectDates,
@@ -155,25 +194,27 @@ class _StatisticsPageState extends State<StatisticsPage> {
                       color: CrucePalette.of(context).secondary,
                     ),
                   ),
-                  DropdownButton<Access?>(
-                    value: _access,
-                    isDense: true,
-                    items: [
-                      const DropdownMenuItem(
-                        value: null,
-                        child: Text('Todos los accesos'),
-                      ),
-                      for (final access in Access.values)
-                        DropdownMenuItem(
-                          value: access,
-                          child: Text(access.label),
+                  // Las incidencias son del cruce completo: no se reportan por acceso.
+                  if (!_showIncidents)
+                    DropdownButton<Access?>(
+                      value: _access,
+                      isDense: true,
+                      items: [
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Todos los accesos'),
                         ),
-                    ],
-                    onChanged: (access) {
-                      _access = access;
-                      unawaited(_load());
-                    },
-                  ),
+                        for (final access in Access.values)
+                          DropdownMenuItem(
+                            value: access,
+                            child: Text(access.label),
+                          ),
+                      ],
+                      onChanged: (access) {
+                        _access = access;
+                        unawaited(_load());
+                      },
+                    ),
                 ],
               ),
             ],
@@ -190,20 +231,53 @@ class _StatisticsPageState extends State<StatisticsPage> {
               child: const Text('Reintentar'),
             ),
           ),
+        if (incidents != null) ...[
+          _IncidentTotals(incidents),
+          const SizedBox(height: 14),
+          if (incidents.total == 0)
+            const Notice('No se recibieron incidencias en este período.')
+          else ...[
+            // Con un solo día, el gráfico repetiría la primera cifra.
+            if (incidents.days.length > 1) ...[
+              _BarChart(
+                title: monthly
+                    ? 'Incidencias recibidas por mes'
+                    : 'Incidencias recibidas por día',
+                names: const ['Incidencias'],
+                bars: dayBars(_start, [
+                  for (final count in incidents.days) [count],
+                ]),
+              ),
+              const SizedBox(height: 14),
+            ],
+            _IncidentTypes(incidents),
+          ],
+        ],
         if (data != null) ...[
           _Totals(data),
           const SizedBox(height: 14),
           if (data.total == 0)
             const Notice('No hay conteos de vehículos en este período.'),
           if (data.total > 0) ...[
-            _TrafficChart(
-              title: data.hourly ? 'Vehículos por hora' : 'Vehículos por día',
-              series: data.series,
+            _BarChart(
+              title: data.hourly
+                  ? 'Vehículos por hora'
+                  : monthly
+                  ? 'Vehículos por mes'
+                  : 'Vehículos por día',
+              names: vehicleLabels.values.toList(),
+              bars: data.hourly
+                  ? _intervalBars(data.series)
+                  : dayBars(_start, [
+                      for (final day in data.series)
+                        [day.autos, day.pickups, day.buses],
+                    ]),
             ),
             const SizedBox(height: 14),
-            _TrafficChart(
+            _BarChart(
               title: 'Perfil por hora del día',
-              series: data.profile,
+              names: vehicleLabels.values.toList(),
+              bars: _intervalBars(data.profile),
             ),
           ],
           const SizedBox(height: 14),
@@ -235,10 +309,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             },
           ),
           const SizedBox(height: 14),
-          _Breakdown('Cortes de verde', {
-            for (final item in data.cuts.entries)
-              cutLabels[item.key] ?? item.key: item.value,
-          }, subtitle: 'Motivos del cruce completo'),
+          _CutBars(data.cuts),
         ],
       ],
     );
@@ -271,6 +342,90 @@ class _Totals extends StatelessWidget {
   }
 }
 
+List<ChartBar> _intervalBars(List<TrafficInterval> series) => [
+  for (final item in series)
+    ChartBar(item.label, [item.autos, item.pickups, item.buses]),
+];
+
+class _IncidentTotals extends StatelessWidget {
+  const _IncidentTotals(this.data);
+
+  final IncidentStats data;
+
+  @override
+  Widget build(BuildContext context) => Panel(
+    child: Wrap(
+      spacing: 30,
+      runSpacing: 16,
+      children: [
+        _Total(number(data.total), 'Incidencias recibidas'),
+        _Total(number(data.total - data.resolved), 'Siguen pendientes'),
+        _Total(
+          switch (data.resolutionMinutes) {
+            final minutes? => durationLabel(minutes),
+            null => '—',
+          },
+          data.resolved == 0
+              ? 'Aún no hay resueltas'
+              : 'Tiempo hasta resolverlas (mediana)',
+        ),
+      ],
+    ),
+  );
+}
+
+// Mismas cifras de la tabla del panel web: "recibidas" es el total, también las ya
+// resueltas, y el resto lo reparte por estado actual. En el teléfono no caben cinco
+// columnas, así que el reparto va bajo cada tipo.
+class _IncidentTypes extends StatelessWidget {
+  const _IncidentTypes(this.data);
+
+  final IncidentStats data;
+
+  @override
+  Widget build(BuildContext context) {
+    final note = type(
+      12,
+      FontWeight.w700,
+      color: CrucePalette.of(context).secondary,
+    );
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionTitle('Incidencias por tipo y estado'),
+          const SizedBox(height: 4),
+          Text(
+            'Cuántas se recibieron en el período y en qué estado están ahora.',
+            style: note,
+          ),
+          for (final MapEntry(key: code, value: name)
+              in incidentTypes.entries) ...[
+            const Divider(height: 24),
+            Row(
+              children: [
+                Expanded(child: Text(name, style: type(15, FontWeight.w700))),
+                const SizedBox(width: 8),
+                Text(
+                  '${number(data.received(code))} recibidas',
+                  style: type(15, FontWeight.w800),
+                ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              '${number(data.count(code, 'recibida'))} sin revisar · '
+              '${number(data.count(code, 'en_revision'))} en revisión · '
+              '${number(data.count(code, 'resuelta'))} resueltas',
+              style: note,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _Total extends StatelessWidget {
   const _Total(this.value, this.label);
 
@@ -295,75 +450,103 @@ class _Total extends StatelessWidget {
   );
 }
 
-class _TrafficChart extends StatelessWidget {
-  const _TrafficChart({required this.title, required this.series});
+class _BarChart extends StatelessWidget {
+  const _BarChart({
+    required this.title,
+    required this.names,
+    required this.bars,
+  });
 
   final String title;
-  final List<TrafficInterval> series;
+
+  /// Nombre de cada serie, en el orden de [ChartBar.values].
+  final List<String> names;
+  final List<ChartBar> bars;
 
   @override
   Widget build(BuildContext context) {
-    if (series.isEmpty) return const SizedBox.shrink();
+    if (bars.isEmpty) return const SizedBox.shrink();
     final palette = CrucePalette.of(context);
-    final vehicleColors = palette.isNight
+    final colors = palette.isNight
         ? const [Color(0xFFD8F477), Color(0xFF76BD96), Color(0xFFADC6EA)]
         : const [Color(0xFF286748), Color(0xFF76A67F), Color(0xFFC1D8A5)];
-    final peak = series.fold(0, (max, item) => math.max(max, item.total));
-    final units = math.max(1, (peak / 4).ceil());
+    final marks = axisMarks(
+      bars.fold(0, (peak, bar) => math.max(peak, bar.total)),
+    );
+    final longest = bars.fold(
+      0,
+      (length, bar) => math.max(length, bar.label.length),
+    );
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionTitle(title),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 13,
-            runSpacing: 6,
-            children: [
-              for (final (index, label) in vehicleLabels.values.indexed)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Dot(vehicleColors[index]),
-                    const SizedBox(width: 5),
-                    Text(
-                      label,
-                      style: type(
-                        11,
-                        FontWeight.w700,
-                        color: CrucePalette.of(context).secondary,
+          // Con una sola serie, la leyenda repetiría el título.
+          if (names.length > 1) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 13,
+              runSpacing: 6,
+              children: [
+                for (final (index, label) in names.indexed)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Dot(colors[index]),
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        style: type(
+                          11,
+                          FontWeight.w700,
+                          color: CrucePalette.of(context).secondary,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
+                    ],
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 15),
           LayoutBuilder(
             builder: (context, constraints) {
               final width = math.max(
                 constraints.maxWidth - 41,
-                series.length * 8.0,
+                bars.length * 8.0,
               );
-              final step = math.max(1, (series.length / (width / 66)).ceil());
+              final step = math.max(
+                1,
+                (bars.length * (longest * 6 + 10) / width).ceil(),
+              );
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
                     width: 34,
                     height: 152,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                    // Cada número queda centrado en su línea.
+                    child: Stack(
+                      clipBehavior: Clip.none,
                       children: [
-                        for (final value in [units * 4, units * 2, 0])
-                          FittedBox(
-                            child: Text(
-                              number(value),
-                              style: type(
-                                10,
-                                FontWeight.w700,
-                                color: CrucePalette.of(context).secondary,
+                        for (final value in marks)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 152 * value / marks.last,
+                            child: FractionalTranslation(
+                              translation: const Offset(0, .5),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: Text(
+                                  number(value),
+                                  style: type(
+                                    10,
+                                    FontWeight.w700,
+                                    color: palette.secondary,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -383,25 +566,25 @@ class _TrafficChart extends StatelessWidget {
                               child: Stack(
                                 fit: StackFit.expand,
                                 children: [
-                                  const Column(
+                                  Column(
                                     mainAxisAlignment:
                                         MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Divider(height: 1),
-                                      Divider(height: 1),
-                                      Divider(height: 1),
+                                      for (final _ in marks)
+                                        const Divider(height: 1),
                                     ],
                                   ),
                                   Row(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      for (final interval in series)
+                                      for (final bar in bars)
                                         Expanded(
                                           child: _Bar(
-                                            interval: interval,
-                                            ceiling: units * 4,
-                                            vehicleColors: vehicleColors,
+                                            bar: bar,
+                                            names: names,
+                                            ceiling: marks.last,
+                                            colors: colors,
                                           ),
                                         ),
                                     ],
@@ -414,13 +597,13 @@ class _TrafficChart extends StatelessWidget {
                               children: [
                                 for (
                                   var index = 0;
-                                  index < series.length;
+                                  index < bars.length;
                                   index += step
                                 )
                                   Expanded(
-                                    flex: math.min(step, series.length - index),
+                                    flex: math.min(step, bars.length - index),
                                     child: Text(
-                                      series[index].label,
+                                      bars[index].label,
                                       maxLines: 1,
                                       overflow: TextOverflow.clip,
                                       style: type(
@@ -451,20 +634,28 @@ class _TrafficChart extends StatelessWidget {
 
 class _Bar extends StatelessWidget {
   const _Bar({
-    required this.interval,
+    required this.bar,
+    required this.names,
     required this.ceiling,
-    required this.vehicleColors,
+    required this.colors,
   });
 
-  final TrafficInterval interval;
+  final ChartBar bar;
+  final List<String> names;
   final int ceiling;
-  final List<Color> vehicleColors;
+  final List<Color> colors;
 
   @override
   Widget build(BuildContext context) => Tooltip(
     triggerMode: TooltipTriggerMode.tap,
-    message:
-        '${interval.label} · ${number(interval.total)} vehículos\n${number(interval.autos)} autos · ${number(interval.pickups)} camionetas · ${number(interval.buses)} buses',
+    message: [
+      if (names.length > 1)
+        '${bar.detail} · Total: ${number(bar.total)}'
+      else
+        bar.detail,
+      for (final (index, name) in names.indexed)
+        '$name: ${number(bar.values[index])}',
+    ].join('\n'),
     child: Container(
       color: Colors.transparent,
       padding: const EdgeInsets.symmetric(horizontal: 1.5),
@@ -481,15 +672,12 @@ class _Bar extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (final (index, value) in [
-                    interval.autos,
-                    interval.pickups,
-                    interval.buses,
-                  ].indexed.toList().reversed)
+                  for (final (index, value)
+                      in bar.values.indexed.toList().reversed)
                     SizedBox(
                       height: 152 * value / ceiling,
                       width: double.infinity,
-                      child: ColoredBox(color: vehicleColors[index]),
+                      child: ColoredBox(color: colors[index]),
                     ),
                 ],
               ),
@@ -502,10 +690,9 @@ class _Bar extends StatelessWidget {
 }
 
 class _Breakdown extends StatelessWidget {
-  const _Breakdown(this.title, this.entries, {this.subtitle});
+  const _Breakdown(this.title, this.entries);
 
   final String title;
-  final String? subtitle;
   final Map<String, int> entries;
 
   @override
@@ -514,20 +701,6 @@ class _Breakdown extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SectionTitle(title),
-        if (subtitle != null)
-          Text(
-            subtitle!,
-            style: type(
-              12,
-              FontWeight.w700,
-              color: CrucePalette.of(context).secondary,
-            ),
-          ),
-        if (entries.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 9),
-            child: Text('Sin cortes registrados.'),
-          ),
         for (final item in entries.entries) ...[
           const Divider(height: 20),
           Row(
@@ -540,4 +713,92 @@ class _Breakdown extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _CutBars extends StatelessWidget {
+  const _CutBars(this.cuts);
+
+  final Map<String, int> cuts;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = CrucePalette.of(context);
+    final note = type(12, FontWeight.w600, color: palette.secondary);
+    final sorted = cuts.entries.where((item) => item.value > 0).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final marks = axisMarks(sorted.isEmpty ? 0 : sorted.first.value);
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionTitle('Cortes de verde por motivo'),
+          const SizedBox(height: 3),
+          Text(
+            'Corresponden al cruce completo, aunque se filtre un acceso.',
+            style: note,
+          ),
+          if (sorted.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 9),
+              child: Text('Sin cortes registrados en el período.'),
+            )
+          else ...[
+            for (final item in sorted) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      cutLabels[item.key] ?? item.key,
+                      style: type(14, FontWeight.w600),
+                    ),
+                  ),
+                  Text(number(item.value), style: type(15, FontWeight.w800)),
+                ],
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                height: 14,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        for (final _ in marks)
+                          VerticalDivider(width: 1, color: palette.border),
+                      ],
+                    ),
+                    FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: item.value / marks.last,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: palette.accent,
+                          borderRadius: const BorderRadius.horizontal(
+                            right: Radius.circular(3),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (final mark in marks)
+                  Text(
+                    number(mark),
+                    style: type(10, FontWeight.w700, color: palette.secondary),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

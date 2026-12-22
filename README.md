@@ -1,8 +1,8 @@
-# Cruce · AppSemaforos
+# Control de tránsito · AppSemaforos
 
 **Versión 0.1.1**
 
-Cruce es la app Flutter para Android del proyecto Semáforo Inteligente. Permite consultar el estado de los semáforos y los conteos del cruce de la maqueta 3D (`maqueta-01`), revisar estadísticas de tránsito y reportar incidencias.
+Control de tránsito es la app Flutter para Android del proyecto Semáforo Inteligente. Permite consultar el estado de los semáforos y los conteos del cruce de la maqueta 3D (`maqueta-01`), revisar estadísticas de tránsito y reportar incidencias.
 
 ## Cómo se conectan los tres repositorios
 
@@ -12,13 +12,13 @@ Cruce es la app Flutter para Android del proyecto Semáforo Inteligente. Permite
 | [controlSemaforos](https://github.com/blec98/controlSemaforos) | Aloja la versión web, recibe datos de Godot en `POST /api/ingesta` y define las tablas, funciones y políticas de acceso en Supabase. |
 | [AppSemaforos](https://github.com/nicolasromerou/AppSemaforos) | App Android. Inicia sesión con Supabase Auth y consulta las lecturas y operaciones disponibles para cada rol. |
 
-Godot envía datos a la API de ingesta de la web. La API valida y guarda los datos en Supabase. Cruce recibe el estado del cruce mediante Realtime y vuelve a consultarlo cuando deja de actualizarse. Usa además el endpoint web `DELETE /api/cuenta` cuando la persona confirma la eliminación de su cuenta.
+Godot envía datos a la API de ingesta de la web. La API valida y guarda los datos en Supabase. La app recibe el estado del cruce mediante Realtime y vuelve a consultarlo cuando deja de actualizarse. Usa además el endpoint web `DELETE /api/cuenta` cuando la persona confirma la eliminación de su cuenta.
 
 ## Funciones de la app
 
-- **Monitoreo.** Muestra el plano, las luces, el número de vehículos por acceso y la hora de la última lectura. Al superar tres segundos sin una lectura nueva, indica que los datos están desactualizados y conserva los últimos conteos registrados.
-- **Estadísticas.** Operadores y analistas pueden consultar rangos de fechas, filtrar por acceso y ver los conteos históricos de autos, camionetas y buses. La lectura en vivo contiene totales por acceso.
-- **Incidencias.** Las personas pueden enviar reportes, adjuntar una foto y revisar el seguimiento. Los operadores pueden gestionar los reportes según sus permisos.
+- **Monitoreo.** Muestra el plano con la luz y los vehículos de cada acceso, y la hora de la última lectura. Operadores y analistas ven además las fases del último minuto y medio y los últimos cambios de fase. Al superar tres segundos sin una lectura nueva, indica que los datos están desactualizados y marca las últimas luces como sin confirmar.
+- **Estadísticas.** Operadores y analistas pueden consultar rangos de hasta un año. En Tráfico pueden filtrar por acceso y ver los conteos históricos de autos, camionetas y buses y los motivos de los cortes de verde. En Incidencias ven cuántas se recibieron, su estado y el tiempo hasta resolverlas. La lectura en vivo contiene totales por acceso.
+- **Incidencias.** Las personas pueden enviar reportes, adjuntar una foto y revisar el seguimiento. Los operadores ven las pendientes de todos, con la más antigua primero, y pueden gestionarlas según sus permisos. Al resolver un reporte se elimina su foto.
 - **Apariencia.** La app abre en modo blanco de forma predeterminada. En Cuenta puedes activar el modo noche para todas las pantallas. La elección se guarda en el dispositivo.
 
 El [contrato para la app móvil](https://github.com/blec98/controlSemaforos/blob/main/docs/api-app.md) describe los datos, las operaciones y los permisos por rol.
@@ -33,7 +33,7 @@ flutter pub get
 flutter run
 ```
 
-Cruce usa la URL y la clave publicable del proyecto Supabase del equipo incluidas en `assets/config/supabase.json`. Inicia sesión con una cuenta confirmada. Para probar la interfaz con datos de ejemplo, ejecuta `flutter run --dart-define=DEMO=true`.
+La app usa la URL y la clave publicable del proyecto Supabase del equipo incluidas en `assets/config/supabase.json`. Inicia sesión con una cuenta confirmada. Para probar la interfaz con datos de ejemplo, ejecuta `flutter run --dart-define=DEMO=true`.
 
 Para usar otro proyecto, copia `cruce.example.json` a `cruce.local.json` y completa `SUPABASE_URL` y `SUPABASE_PUBLISHABLE_KEY`. Git ignora este archivo. Sus valores tienen prioridad al ejecutar el siguiente comando.
 
