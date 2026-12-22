@@ -30,10 +30,12 @@ Se requiere Flutter 3.38 o compatible, Android SDK y un JDK compatible con Gradl
 ```sh
 flutter doctor
 flutter pub get
-flutter run --dart-define=DEMO=true
+flutter run
 ```
 
-La demostración identifica sus datos de ejemplo. Para usar el backend del equipo, copia `cruce.example.json` a `cruce.local.json`, completa la URL y la llave **publishable** de Supabase y usa una cuenta con correo confirmado. `cruce.local.json` se excluye de Git.
+Cruce usa la URL y la clave publicable del proyecto Supabase del equipo incluidas en `assets/config/supabase.json`. Inicia sesión con una cuenta confirmada. Para probar la interfaz con datos de ejemplo, ejecuta `flutter run --dart-define=DEMO=true`.
+
+Para usar otro proyecto, copia `cruce.example.json` a `cruce.local.json` y completa `SUPABASE_URL` y `SUPABASE_PUBLISHABLE_KEY`. Git ignora este archivo. Sus valores tienen prioridad al ejecutar el siguiente comando.
 
 ```sh
 flutter run --dart-define-from-file=cruce.local.json
@@ -43,10 +45,12 @@ Para apuntar a otra instalación del backend, agrega `ACCOUNT_URL` con la URL HT
 
 ## Verificar y compilar
 
+Para compilar en modo release, crea `android/key.properties` con las propiedades `storeFile`, `storePassword`, `keyAlias` y `keyPassword`. La ruta de `storeFile` se resuelve desde `android/`. Mantén fuera de Git tanto el archivo de propiedades como el almacén de claves. Para actualizar una instalación existente, usa la misma firma.
+
 ```sh
 flutter analyze
 flutter test
-flutter build apk --release --dart-define-from-file=cruce.local.json --obfuscate --split-debug-info=build/simbolos-android
+flutter build apk --release --obfuscate --split-debug-info=build/simbolos-android
 ```
 
-Para distribuir el APK, configura la firma Android y conserva el almacén de claves y los símbolos en un lugar privado. La URL y la llave publicable pueden leerse del APK. Supabase valida la sesión y aplica permisos con políticas RLS. Las solicitudes HTTP se limitan al origen HTTPS configurado y rechazan redirecciones. El token de ingesta y las llaves privilegiadas se configuran únicamente en los servidores correspondientes.
+Guarda una copia privada del almacén de claves y de los símbolos. La URL y la llave publicable pueden leerse del APK. Supabase valida la sesión y aplica permisos con políticas RLS. Las solicitudes HTTP se limitan al origen HTTPS configurado y rechazan redirecciones. El token de ingesta y las llaves privilegiadas se configuran únicamente en los servidores correspondientes.
