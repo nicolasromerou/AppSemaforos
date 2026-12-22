@@ -37,7 +37,6 @@ app.*.map.json
 /cruce.local.json
 .env
 .env.*
-*.apk
 *.aab
 *.pem
 *.p12
